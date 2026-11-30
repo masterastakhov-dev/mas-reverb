@@ -9,7 +9,7 @@
 #include "PresetPanel.h"
 
 #ifdef MAS_ACADEMY
-class AcademyWindow;
+class AcademyLesson;
 #endif
 namespace studio
 {
@@ -89,8 +89,10 @@ private:
     juce::TextButton themeKey { "THEME" }, mixKey { "MIX" }, proKey { "PRO" }, navMain { "MAIN" }, navEq { "REVERB EQ" };
     juce::OwnedArray<juce::TextButton> tabs;
    #ifdef MAS_ACADEMY
-    juce::TextButton showKey { "SHOW" }, academyKey { "ACADEMY" }, openAcademy { "OPEN" };
-    std::unique_ptr<AcademyWindow> academyWindow;
+    juce::TextButton showKey { "SHOW" }, academyKey { "ACADEMY" }, openAcademy { "SPACE ACADEMY" };
+    static constexpr int academyPage = 15;
+    std::unique_ptr<AcademyLesson> lesson;
+    void refreshKnobTips();
     void syncAcademy();
    #endif
     Cache topCache;

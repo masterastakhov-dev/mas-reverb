@@ -778,6 +778,21 @@ int main (int argc, char** argv)
                 for (int n = 0; n < 40; ++n) peak();
                 if (peak() != 0 || player.available()) ++failures;
             }
+        auto processor = std::make_unique<MasterSpaceAudioProcessor>();
+        std::unique_ptr<juce::AudioProcessorEditor> editor (processor->createEditor());
+        auto& panel = dynamic_cast<studio::Editor&> (*editor).getPanel();
+        processor->academy.arm();
+        for (bool pro : { false, true })
+        {
+            panel.setPro (pro);
+            panel.setPage (15);
+            if (panel.getPage() != 15 || panel.isPro() != pro) ++failures;
+            panel.setPage (12);
+            if (panel.getPage() != 12) ++failures;
+        }
+        processor->academy.show();
+        panel.setPage (15);
+        if (panel.getPage() == 15) ++failures;
         if (argc == 3)
         {
             AcademyPlayer player;

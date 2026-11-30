@@ -1,9 +1,11 @@
 #pragma once
 
-// A separate model window, owned by the editor. Its controls never bind to the APVTS.
+// Hosted inside the studio panel. Lesson controls only touch the audition transport.
 class AcademyLesson final : public juce::Component
 {
 public:
+    std::function<void()> languageChanged;
+    bool usesRussian() const { return russian; }
     explicit AcademyLesson (AcademyPlayer& transport) : player (transport)
     {
         juce::PropertiesFile::Options options;
@@ -20,7 +22,7 @@ public:
         slider.setTextValueSuffix (" ms");
         slider.setValue (player.delayMs.load(), juce::dontSendNotification);
         slider.onValueChange = [this] { player.delayMs = int (slider.getValue()); repaint(); };
-        language.onClick = [this] { russian = !russian; prefs->setValue ("russian", russian); refresh(); };
+        language.onClick = [this] { russian = !russian; prefs->setValue ("russian", russian); refresh(); if (languageChanged) languageChanged(); };
         play.onClick = [this] { player.play(); };
         stop.onClick = [this] { player.stop(); };
         dry.onClick = [this] { player.dryOnly = !player.dryOnly.load(); refresh(); };
@@ -34,39 +36,59 @@ public:
             slider.setValue (value, juce::sendNotificationSync);
             refresh();
         };
-        setSize (560, 332);
+        setSize (1028, 424);
         refresh();
     }
 
     void resized() override
     {
-        language.setBounds (456, 16, 82, 28);
-        slider.setBounds (23, 158, 512, 32);
-        shortTime.setBounds (24, 202, 94, 32); longTime.setBounds (124, 202, 94, 32);
-        dry.setBounds (226, 202, 134, 32); quiz.setBounds (368, 202, 169, 32);
-        play.setBounds (24, 272, 255, 38); stop.setBounds (288, 272, 248, 38);
+        const int x = getWidth() / 2 + 24, w = getWidth() - x - 24;
+        language.setBounds (getWidth()-112, 14, 92, 26);
+        slider.setBounds (x, 181, w, 34);
+        shortTime.setBounds (x, 229, w/3-5, 32); longTime.setBounds (x+w/3, 229, w/3-5, 32);
+        dry.setBounds (x+2*w/3, 229, w/3, 32);
+        quiz.setBounds (x, 273, w, 32);
+        play.setBounds (x, getHeight()-62, w*2/3-4, 38); stop.setBounds (x+w*2/3, getHeight()-62, w/3, 38);
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff1a2029));
-        g.setColour (juce::Colours::white); g.setFont (22.f);
-        g.drawText (tr ("Малый барабан", "Snare drum") + "  /  PRE-DELAY", 24, 13, 420, 36, juce::Justification::centredLeft);
-        g.setFont (16.f);
-        auto guide = blind ? tr ("Прослушайте пример и выберите задержку на слух.", "Listen, then identify the pre-delay by ear.")
-                          : tr ("Слушайте паузу между атакой малого и началом отражений.", "Listen for the gap between the snare attack and the reflections.");
-        g.drawFittedText (guide, 24, 52, 510, 44, juce::Justification::centredLeft, 2);
-        if (!blind)
-        {
-            const int x = 62 + 5 * player.delayMs.load();
-            g.setColour (juce::Colour (0xff80c1ed)); g.fillRect (48, 104, 3, 28);
-            g.setColour (juce::Colour (0xffe6b669));
-            for (int i = 0; i < 7; ++i) g.fillRect (x + i * 6, 106+i*2, 2, 24-i*3);
-            g.setFont (13.f); g.drawText (tr ("Атака → отражения", "Attack → reflections"), 26, 132, 500, 22, juce::Justification::centredLeft);
+        const int mid = getWidth()/2, x = mid+24, w = getWidth()-x-24;
+        const juce::Colour ink (0xffe6edf3), blue (0xff74c9ea), gold (0xffdeb674);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1b3040), 0, 0, juce::Colour (0xff111822), float(getWidth()), float(getHeight()), false));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 12);
+        auto label = [&] (juce::String text, int px, int py, int width, int height, float font, juce::Colour colour, int lines=1) {
+            g.setColour (colour); g.setFont (font); g.drawFittedText (text, px, py, width, height, juce::Justification::centredLeft, lines);
+        };
+        label ("SPACE ACADEMY", 24, 12, 260, 28, 16, gold);
+        g.setColour (ink.withAlpha (.16f)); g.drawHorizontalLine (50, 20, float(getWidth()-20));
+        g.drawVerticalLine (mid, 70, float(getHeight()-25));
+        label (tr ("Как услышать комнату", "Hearing the room"), 24, 66, mid-48, 38, 29, ink);
+        label (tr ("Сначала удар. Затем отражения от стен. В конце остаётся хвост.", "First the hit, then reflections from the walls. Listen for the tail as the room dies away."), 24, 108, mid-48, 56, 17, ink, 3);
+        const float start = 45.f, right = float(mid-35), base = 301.f;
+        const float first = start + 40.f + (blind ? 50.f : 1.45f*float(player.delayMs.load()));
+        g.setColour (ink.withAlpha (.16f)); g.drawLine (start, base, right, base);
+        g.setColour (blue); g.drawLine (start+8, base, start+8, base-88, 3);
+        const bool reveal = !blind && !player.dryOnly;
+        if (reveal) {
+            g.setColour (gold);
+            for (int i=0;i<6;++i) g.drawLine (first+i*8, base, first+i*8, base-67+i*8, 2);
+            juce::Path tail; tail.startNewSubPath (first+50, base);
+            for (int i=0;i<=100;++i) {
+                const float t=float(i)/100;
+                tail.lineTo (first+50+(right-first-50)*t, base-36*std::exp(-3*t)*std::abs(std::sin(i*1.31f)));
+            }
+            tail.lineTo (right,base); tail.closeSubPath(); g.setColour (gold.withAlpha (.55f)); g.fillPath (tail);
         }
+        label (tr ("Атака", "Attack"), 30, 310, 96, 25, 15, blue);
+        if (reveal) label (tr ("Отражения → хвост", "Reflections → tail"), int(first), 310, mid-int(first)-14, 25, 15, gold);
+        label (tr ("Схема первого удара", "First hit · schematic"), 24, 365, mid-48, 24, 14, ink.withAlpha(.65f));
+        label (tr ("Малый барабан  /  PRE-DELAY", "Snare drum  /  PRE-DELAY"), x, 66, w, 38, 24, ink);
+        label (blind ? tr ("Послушайте и выберите задержку на слух.", "Listen and identify the delay by ear.")
+                     : tr ("Сравните 5 и 45 мс. При каком значении удар яснее отделяется от комнаты? Затем найдите границу сами.", "Compare 5 and 45 ms. When does the hit stand apart from the room? Move the slider to find the boundary."), x, 107, w, 67, 17, ink, 3);
         auto status = feedback == 1 ? tr ("Верно. Урок пройден.", "Correct. Lesson complete.")
-                    : feedback == 2 ? tr ("Попробуйте ещё раз.", "Listen again and retry.")
+                    : feedback == 2 ? tr ("Послушайте ещё раз.", "Listen again and retry.")
                     : complete ? tr ("Урок пройден", "Lesson complete") : juce::String();
-        g.drawText (status, 24, 239, 510, 26, juce::Justification::centredLeft);
+        label (status,x,314,w,30,16,gold);
     }
 private:
     AcademyPlayer& player;
@@ -86,27 +108,10 @@ private:
     void refresh()
     {
         language.setButtonText (russian ? "English" : juce::String::fromUTF8 ("Русский"));
-        play.setButtonText (tr ("Слушать через выход AU", "Play through AU output"));
+        play.setButtonText (tr ("Слушать через выход плагина", "Play through plug-in output"));
         stop.setButtonText (tr ("Стоп", "Stop"));
         dry.setButtonText (player.dryOnly ? tr ("Сухой звук", "Dry only") : tr ("С отражениями", "With reflections"));
         quiz.setButtonText (blind ? tr ("Вернуться к уроку", "Back to lesson") : tr ("Проверить на слух", "Ear test"));
         slider.setVisible (!blind); dry.setEnabled (!blind); repaint();
     }
-};
-
-class AcademyWindow final : public juce::DocumentWindow
-{
-public:
-    AcademyWindow (AcademyPlayer& t, juce::Component& launcher)
-        : DocumentWindow ("SPACE ACADEMY", juce::Colour (0xff1a2029), closeButton), player (t)
-    {
-        setUsingNativeTitleBar (true);
-        setContentOwned (new AcademyLesson (player), true);
-        const auto anchor = launcher.getScreenBounds();
-        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (anchor))
-            setBounds (getLocalBounds().withCentre (anchor.getCentre()).constrainedWithin (display->userArea));
-    }
-    void closeButtonPressed() override { player.stop(); setVisible (false); }
-private:
-    AcademyPlayer& player;
 };
