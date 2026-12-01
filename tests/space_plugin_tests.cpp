@@ -747,6 +747,7 @@ static int levelSurvey()
 
 #ifdef MAS_ACADEMY
 #include "../Source/MasterSpace/AcademyLesson.h"
+#include "academy_render.inc"
 #endif
 
 int main (int argc, char** argv)
@@ -754,6 +755,7 @@ int main (int argc, char** argv)
     const bool quick = argc > 1 && juce::String (argv[1]) == "--quick";
     juce::ScopedJuceInitialiser_GUI juceInit;
    #ifdef MAS_ACADEMY
+    if (argc == 3 && juce::String (argv[1]) == "--bake-course") return renderAcademyCourse (juce::File (argv[2]));
     if (argc >= 2 && juce::String (argv[1]) == "--academy")
     {
         int failures = 0;
@@ -806,6 +808,28 @@ int main (int argc, char** argv)
         auto processor = std::make_unique<MasterSpaceAudioProcessor>();
         std::unique_ptr<juce::AudioProcessorEditor> editor (processor->createEditor());
         auto& panel = dynamic_cast<studio::Editor&> (*editor).getPanel();
+        std::set<juce::String> covered;
+        AcademyPlayer lessons;
+        for (int i=0;i<int(std::size(academyCourse::drills));++i)
+        {
+            auto& d=academyCourse::drills[i];
+            auto* p=processor->apvts.getParameter (d.id);
+            if (!p || !covered.insert(d.id).second) { ++failures; continue; }
+            auto range=p->getNormalisableRange();
+            if (!juce::isPositiveAndBelow(d.chapter,int(std::size(academyCourse::chapters))) || d.a < range.start || d.b > range.end || d.a>=d.b) ++failures;
+            if (lessons.playTake(i,false)) ++failures;
+            lessons.arm();
+            for (bool b : {false,true})
+            {
+                if (!lessons.playTake(i,b)) ++failures;
+                juce::AudioBuffer<float> preview(2,8192);
+                preview.clear(); lessons.render(preview,48000);
+                const auto peak=preview.getMagnitude(0,preview.getNumSamples());
+                if (!(peak>0.00001f && peak<1.f)) ++failures;
+            }
+            lessons.show(); lessons.resetAudio();
+        }
+        for (auto& tip : academyHelp::tips) if (!covered.count(tip.id)) ++failures;
         processor->academy.arm();
         for (bool pro : { false, true })
         {
@@ -821,10 +845,10 @@ int main (int argc, char** argv)
         if (argc == 3)
         {
             AcademyPlayer player;
-            AcademyLesson lesson (player);
+            AcademyLesson lesson (player,&processor->apvts);
             for (auto* child : lesson.getChildren())
                 if (auto* button = dynamic_cast<juce::TextButton*> (child))
-                    if (button->getButtonText() == juce::String::fromUTF8 ("Отражения и хвост") || button->getButtonText() == "Reflections and tail")
+                    if (button->getButtonText() == juce::String::fromUTF8 ("Курс по ручкам") || button->getButtonText() == "Control workshop")
                         button->onClick();
             auto image = lesson.createComponentSnapshot (lesson.getLocalBounds());
             juce::FileOutputStream out { juce::File (juce::String (argv[2])) };

@@ -1041,7 +1041,8 @@ Panel::Panel (MasterSpaceAudioProcessor& p, LookAndFeel& l) : proc (p), lnf (l)
     openAcademy.setBounds (195, 70, 111, 25);
     showKey.onClick = [this] { proc.academy.show(); syncAcademy(); };
     academyKey.onClick = [this] { proc.academy.arm(); syncAcademy(); };
-    lesson = std::make_unique<AcademyLesson> (proc.academy);
+    lesson = std::make_unique<AcademyLesson> (proc.academy, &proc.apvts);
+    lesson->openPractice = [this](int target) { if (proc.academy.available()) setPage (target); };
     addChildComponent (*lesson);
     lesson->languageChanged = [this] { refreshKnobTips(); };
     openAcademy.onClick = [this] { if (proc.academy.available()) setPage (academyPage); };

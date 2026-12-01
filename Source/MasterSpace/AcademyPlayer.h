@@ -1,17 +1,18 @@
 #pragma once
 
 #include "MSEngine.h"
+#include "AcademyAudio.h"
 
 // Preview-only transport. The message thread builds and publishes immutable audio once.
 // SHOW and session recall revoke playback without touching any musical parameter.
 class AcademyPlayer
 {
 public:
-    enum Mode { showMode, armed, playing };
+    enum Mode { showMode, armed, playing, coursePlaying };
     void show() { mode.store (showMode); }
     void arm() { int expected = showMode; mode.compare_exchange_strong (expected, armed); }
     bool available() const { return mode.load() != showMode; }
-    void stop() { int expected = playing; mode.compare_exchange_strong (expected, armed); }
+    void stop() { int expected = mode.load(); while ((expected == playing || expected == coursePlaying) && !mode.compare_exchange_weak (expected, armed)) {} }
     void play()
     {
         if (!available()) return;
@@ -19,14 +20,65 @@ public:
         int expected = armed;
         mode.compare_exchange_strong (expected, playing);
     }
-    void resetAudio() { stop(); gain = 0; position = 0; }
+    // Message thread publishes complete stereo takes through a single-producer mailbox.
+    bool playTake (int index, bool second)
+    {
+        if (!available() || index < 0) return false;
+        juce::OggVorbisAudioFormat format;
+        auto input = std::make_unique<juce::MemoryInputStream> (AcademyAudio::academy_course_ogg, AcademyAudio::academy_course_oggSize, false);
+        std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (input.release(), true));
+        const auto offset = (int64_t(index)*2 + int(second))*takeFrames;
+        if (!reader || offset+takeFrames > reader->lengthInSamples) return false;
+        auto& next = takes[size_t(writeSlot)];
+        next.setSize (2,takeFrames);
+        if (!reader->read (&next,0,takeFrames,offset,true,true)) return false;
+        writeSlot = mailbox.exchange (writeSlot | dirty) & 3;
+        int expected = armed;
+        mode.compare_exchange_strong (expected, coursePlaying);
+        return mode.load() == coursePlaying;
+    }
+    void resetAudio() { stop(); gain = 0; position = 0; coursePosition = 0; bridge = 0; lastOutput = {}; }
     std::atomic<int> delayMs { 5 };
     std::atomic<bool> dryOnly { false };
     enum Layer { room, early, late };
     std::atomic<Layer> layer { room };
     void render (juce::AudioBuffer<float>& output, double rate)
     {
-        const bool running = mode.load() == playing;
+        const int state = mode.load();
+        const bool running = state == playing || state == coursePlaying;
+        if (rate <= 0) return;
+        if (state == coursePlaying && (mailbox.load() & dirty))
+        {
+            readSlot = mailbox.exchange (readSlot) & 3;
+            coursePosition = 0;
+            bridgeFrom = lastOutput;
+            bridge = 1;
+            gain = 0;
+        }
+        if (running) usingTake = state == coursePlaying;
+        if (usingTake)
+        {
+            if (!running && gain == 0) return;
+            auto& clip = takes[size_t(readSlot)];
+            const float ramp = float (1.0 / (0.008*rate));
+            for (int i=0;i<output.getNumSamples();++i)
+            {
+                gain = juce::jlimit (0.f,1.f,gain+(running?ramp:-ramp));
+                bridge = std::max (0.f,bridge-ramp);
+                if (!gain && !bridge) { lastOutput = {}; break; }
+                const int n = int(coursePosition);
+                for (int ch=0;ch<juce::jmin (2, output.getNumChannels());++ch)
+                {
+                    const auto* v = clip.getReadPointer (ch);
+                    lastOutput[size_t(ch)] = gain*juce::jmap (float(coursePosition-n),v[n],v[(n+1)%takeFrames])
+                                           + bridge*bridgeFrom[size_t(ch)];
+                    output.addSample (ch,i,lastOutput[size_t(ch)]);
+                }
+                coursePosition += 32000.0/rate;
+                if (coursePosition >= takeFrames) coursePosition -= takeFrames;
+            }
+            return;
+        }
         if ((!running && gain == 0) || rate <= 0 || !published.load()) return;
         const double step = sourceRate / rate;
         const float fade = static_cast<float> (1.0 / (0.008 * rate));
@@ -51,6 +103,14 @@ public:
         }
     }
 private:
+    static constexpr int takeFrames = 80000, dirty = 4;
+    std::array<juce::AudioBuffer<float>,3> takes;
+    std::atomic<int> mailbox { 1 };
+    int writeSlot = 2, readSlot = 0;
+    bool usingTake = false;
+    double coursePosition = 0;
+    std::array<float,2> lastOutput {}, bridgeFrom {};
+    float bridge = 0;
     static constexpr int sourceRate = 48000, frames = sourceRate * 3;
     std::atomic<int> mode { showMode };
     std::atomic<bool> published { false };

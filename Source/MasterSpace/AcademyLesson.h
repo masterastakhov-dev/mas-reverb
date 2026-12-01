@@ -1,4 +1,5 @@
 #pragma once
+#include "AcademyCourse.h"
 
 // Hosted inside the studio panel. Lesson controls only touch the audition transport.
 class AcademyLesson final : public juce::Component
@@ -6,7 +7,8 @@ class AcademyLesson final : public juce::Component
 public:
     std::function<void()> languageChanged;
     bool usesRussian() const { return russian; }
-    explicit AcademyLesson (AcademyPlayer& transport) : player (transport)
+    std::function<void(int)> openPractice;
+    explicit AcademyLesson (AcademyPlayer& transport, juce::AudioProcessorValueTreeState* params = nullptr) : player (transport)
     {
         juce::PropertiesFile::Options options;
         options.applicationName = "MASTER SPACE 2.0 ACADEMY";
@@ -17,6 +19,15 @@ public:
         complete = prefs->getBoolValue ("predelayComplete", false);
         for (auto* button : { &language, &play, &stop, &dry, &shortTime, &longTime, &quiz, &timingTab, &layersTab })
             addAndMakeVisible (*button);
+        if (params)
+        {
+            workbook = std::make_unique<AcademyWorkbook> (*params, *prefs, player);
+            workbook->setLanguage (russian);
+            workbook->onPractice = [this](int page) { if (openPractice) openPractice (page); };
+            addChildComponent (*workbook);
+            addAndMakeVisible (courseTab);
+            courseTab.onClick = [this] { player.stop(); workbook->setVisible (true); refresh(); };
+        }
         timingTab.onClick = [this] { selectLesson (false); };
         layersTab.onClick = [this] { selectLesson (true); };
         selectLesson (false);
@@ -25,7 +36,7 @@ public:
         slider.setTextValueSuffix (" ms");
         slider.setValue (player.delayMs.load(), juce::dontSendNotification);
         slider.onValueChange = [this] { player.delayMs = int (slider.getValue()); repaint(); };
-        language.onClick = [this] { russian = !russian; prefs->setValue ("russian", russian); refresh(); if (languageChanged) languageChanged(); };
+        language.onClick = [this] { russian = !russian; if (workbook) workbook->setLanguage (russian); prefs->setValue ("russian", russian); refresh(); if (languageChanged) languageChanged(); };
         play.onClick = [this] { player.play(); };
         stop.onClick = [this] { player.stop(); };
         dry.onClick = [this] { if (layers) player.layer = AcademyPlayer::room; else player.dryOnly = !player.dryOnly.load(); refresh(); };
@@ -47,6 +58,8 @@ public:
     void resized() override
     {
         const int x = getWidth() / 2 + 24, w = getWidth() - x - 24;
+        courseTab.setBounds (600,10,185,33);
+        if (workbook) workbook->setBounds (0,54,getWidth(),getHeight()-54);
         timingTab.setBounds (210, 10, 178, 33); layersTab.setBounds (394, 10, 200, 33);
         language.setBounds (getWidth()-112, 14, 92, 26);
         slider.setBounds (x, 181, w, 34);
@@ -66,6 +79,7 @@ public:
         };
         label ("SPACE ACADEMY", 24, 12, 260, 28, 16, gold);
         g.setColour (ink.withAlpha (.16f)); g.drawHorizontalLine (50, 20, float(getWidth()-20));
+        if (workbook && workbook->isVisible()) return;
         g.drawVerticalLine (mid, 70, float(getHeight()-25));
         label (tr ("Как услышать комнату", "Hearing the room"), 24, 66, mid-48, 38, 29, ink);
         label (tr ("Сначала удар. Затем отражения от стен. В конце остаётся хвост.", "First the hit, then reflections from the walls. Listen for the tail as the room dies away."), 24, 108, mid-48, 56, 17, ink, 3);
@@ -100,10 +114,13 @@ private:
     std::unique_ptr<juce::PropertiesFile> prefs;
     juce::TextButton language, play, stop, dry, shortTime { "5 ms" }, longTime { "45 ms" }, quiz;
     juce::TextButton timingTab, layersTab;
+    juce::TextButton courseTab;
+    std::unique_ptr<AcademyWorkbook> workbook;
     juce::Slider slider;
     bool layers = false;
     void selectLesson (bool next)
     {
+        if (workbook) workbook->setVisible (false);
         layers = next; blind = false; feedback = 0; player.stop(); player.dryOnly = false; player.layer = AcademyPlayer::room;
         complete = prefs->getBoolValue (layers ? "layersComplete" : "predelayComplete", false);
         refresh();
@@ -121,10 +138,14 @@ private:
     }
     void refresh()
     {
+        const bool reading = workbook && workbook->isVisible();
+        courseTab.setButtonText (tr ("Курс по ручкам", "Control workshop"));
+        courseTab.setToggleState (reading, juce::dontSendNotification);
+        for (auto* b : { &shortTime, &longTime, &dry, &quiz, &play, &stop }) b->setVisible (!reading);
         timingTab.setButtonText (tr ("Атака и задержка", "Attack and delay"));
         layersTab.setButtonText (tr ("Отражения и хвост", "Reflections and tail"));
-        timingTab.setToggleState (!layers, juce::dontSendNotification);
-        layersTab.setToggleState (layers, juce::dontSendNotification);
+        timingTab.setToggleState (!reading && !layers, juce::dontSendNotification);
+        layersTab.setToggleState (!reading && layers, juce::dontSendNotification);
         shortTime.setButtonText (layers ? tr ("Ранние", "Early") : "5 ms");
         longTime.setButtonText (layers ? tr ("Хвост", "Late") : "45 ms");
         shortTime.setToggleState (layers && !blind && player.layer == AcademyPlayer::early, juce::dontSendNotification);
@@ -135,6 +156,6 @@ private:
         stop.setButtonText (tr ("Стоп", "Stop"));
         dry.setButtonText (layers ? tr ("Вместе", "Together") : player.dryOnly ? tr ("Сухой звук", "Dry only") : tr ("С отражениями", "With reflections"));
         quiz.setButtonText (blind ? tr ("Вернуться к уроку", "Back to lesson") : tr ("Проверить на слух", "Ear test"));
-        slider.setVisible (!blind && !layers); dry.setEnabled (!blind); repaint();
+        slider.setVisible (!reading && !blind && !layers); dry.setEnabled (!blind); repaint();
     }
 };
