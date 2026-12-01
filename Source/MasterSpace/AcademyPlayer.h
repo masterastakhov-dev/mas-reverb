@@ -22,6 +22,8 @@ public:
     void resetAudio() { stop(); gain = 0; position = 0; }
     std::atomic<int> delayMs { 5 };
     std::atomic<bool> dryOnly { false };
+    enum Layer { room, early, late };
+    std::atomic<Layer> layer { room };
     void render (juce::AudioBuffer<float>& output, double rate)
     {
         const bool running = mode.load() == playing;
@@ -30,15 +32,20 @@ public:
         const float fade = static_cast<float> (1.0 / (0.008 * rate));
         const float targetDelay = delayMs.load() * sourceRate / 1000.f;
         const float targetWet = dryOnly.load() ? 0.f : 1.f;
-        if (gain == 0) { delay = targetDelay; wet = targetWet; }
+        const auto selected = layer.load();
+        const float targetEarly = selected == late ? 0.f : targetWet;
+        const float targetLate = selected == early ? 0.f : targetWet;
+        if (gain == 0) { delay = targetDelay; earlyGain = targetEarly; lateGain = targetLate; }
         for (int i = 0; i < output.getNumSamples(); ++i)
         {
             gain = juce::jlimit (0.f, 1.f, gain + (running ? fade : -fade));
             if (gain == 0) { position = 0; break; }
             delay += juce::jlimit (-0.25f, 0.25f, targetDelay - delay);
-            wet += juce::jlimit (-fade, fade, targetWet - wet);
+            earlyGain += juce::jlimit (-fade, fade, targetEarly - earlyGain);
+            lateGain += juce::jlimit (-fade, fade, targetLate - lateGain);
             for (int ch = 0; ch < juce::jmin (2, output.getNumChannels()); ++ch)
-                output.addSample (ch, i, gain * (at (0, position) + wet * at (ch + 1, position - delay)));
+                output.addSample (ch, i, gain * (at (0, position) + lateGain * at (ch + 1, position - delay)
+                    + (earlyGain - lateGain) * at (ch + 3, position - delay)));
             position += step;
             if (position >= frames) position -= frames;
         }
@@ -48,7 +55,7 @@ private:
     std::atomic<int> mode { showMode };
     std::atomic<bool> published { false };
     juce::AudioBuffer<float> material;
-    float gain = 0, delay = 0, wet = 1;
+    float gain = 0, delay = 0, earlyGain = 1, lateGain = 1;
     double position = 0;
     float at (int ch, double pos) const
     {
@@ -59,7 +66,7 @@ private:
     }
     void buildExample()
     {
-        material.setSize (3, frames);
+        material.setSize (5, frames);
         material.clear();
         uint32_t seed = 1926;
         for (int hit : { 0, 16000, 24000, 32000 })
@@ -72,14 +79,19 @@ private:
                     (0.14 * noise * std::exp (-t*28) + 0.11 * std::sin (t*1160) * std::exp (-t*34)));
                 material.addSample (0, hit+n, sample);
             }
-        for (int ch : { 1, 2 }) material.copyFrom (ch, 0, material, 0, 0, frames);
-        auto engine = std::make_unique<mspace::Engine>();
-        mspace::Params scene;
-        scene.mix = 1; scene.decay = 0.85f;
-        engine->setParams (scene);
-        engine->prepare (sourceRate);
-        engine->process (material.getWritePointer (1), material.getWritePointer (2), frames);
-        for (int ch : { 1, 2 }) material.applyGainRamp (ch, frames-4800, 4800, 1.f, 0.f);
+        // A matched render with the late network muted isolates the early reflections.
+        // Full minus early supplies the complementary late layer at identical gain.
+        for (int first : { 1, 3 })
+        {
+            for (int ch : { first, first + 1 }) material.copyFrom (ch, 0, material, 0, 0, frames);
+            auto engine = std::make_unique<mspace::Engine>();
+            mspace::Params scene;
+            scene.mix = 1; scene.decay = 0.85f; scene.lateOn = first == 1;
+            engine->setParams (scene);
+            engine->prepare (sourceRate);
+            engine->process (material.getWritePointer (first), material.getWritePointer (first+1), frames);
+            for (int ch : { first, first+1 }) material.applyGainRamp (ch, frames-4800, 4800, 1.f, 0.f);
+        }
         published.store (true);
     }
 };

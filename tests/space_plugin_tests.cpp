@@ -778,6 +778,31 @@ int main (int argc, char** argv)
                 for (int n = 0; n < 40; ++n) peak();
                 if (peak() != 0 || player.available()) ++failures;
             }
+        AcademyPlayer comparison;
+        comparison.arm();
+        auto renderLayer = [&] (AcademyPlayer::Layer layer, bool dry)
+        {
+            comparison.resetAudio();
+            comparison.layer = layer;
+            comparison.dryOnly = dry;
+            comparison.play();
+            juce::AudioBuffer<float> take (2, 96000);
+            take.clear();
+            comparison.render (take, 48000.);
+            return take;
+        };
+        auto direct = renderLayer (AcademyPlayer::room, true);
+        auto early = renderLayer (AcademyPlayer::early, false);
+        auto late = renderLayer (AcademyPlayer::late, false);
+        auto full = renderLayer (AcademyPlayer::room, false);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            early.addFrom (ch, 0, direct, ch, 0, 96000, -1.f);
+            if (early.getMagnitude (ch, 0, 96000) < 0.001f || late.getMagnitude (ch, 48000, 24000) < 0.00001f) ++failures;
+            full.addFrom (ch, 0, early, ch, 0, 96000, -1.f);
+            full.addFrom (ch, 0, late, ch, 0, 96000, -1.f);
+            if (full.getMagnitude (ch, 0, 96000) > 0.000001f) ++failures;
+        }
         auto processor = std::make_unique<MasterSpaceAudioProcessor>();
         std::unique_ptr<juce::AudioProcessorEditor> editor (processor->createEditor());
         auto& panel = dynamic_cast<studio::Editor&> (*editor).getPanel();
@@ -797,6 +822,10 @@ int main (int argc, char** argv)
         {
             AcademyPlayer player;
             AcademyLesson lesson (player);
+            for (auto* child : lesson.getChildren())
+                if (auto* button = dynamic_cast<juce::TextButton*> (child))
+                    if (button->getButtonText() == juce::String::fromUTF8 ("Отражения и хвост") || button->getButtonText() == "Reflections and tail")
+                        button->onClick();
             auto image = lesson.createComponentSnapshot (lesson.getLocalBounds());
             juce::FileOutputStream out { juce::File (juce::String (argv[2])) };
             if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream (image, out)) ++failures;
