@@ -745,10 +745,119 @@ static int levelSurvey()
 #include "alm_integration_tests.inc"
 #endif
 
+#ifdef MAS_ACADEMY
+#include "../Source/MasterSpace/AcademyLesson.h"
+#include "academy_render.inc"
+#endif
+
 int main (int argc, char** argv)
 {
     const bool quick = argc > 1 && juce::String (argv[1]) == "--quick";
     juce::ScopedJuceInitialiser_GUI juceInit;
+   #ifdef MAS_ACADEMY
+    if (argc == 3 && juce::String (argv[1]) == "--bake-course") return renderAcademyCourse (juce::File (argv[2]));
+    if (argc >= 2 && juce::String (argv[1]) == "--academy")
+    {
+        int failures = 0;
+        for (double rate : { 44100., 48000., 96000. })
+            for (int block : { 32, 64, 128, 512 })
+            {
+                AcademyPlayer player;
+                juce::AudioBuffer<float> audio (2, block);
+                auto peak = [&] {
+                    audio.clear(); player.render (audio, rate);
+                    return audio.getMagnitude (0, audio.getNumSamples());
+                };
+                player.play();
+                if (peak() != 0 || player.available()) ++failures;
+                player.arm();
+                if (peak() != 0) ++failures;
+                player.play();
+                float heard = 0;
+                for (int n = 0; n < 100; ++n) heard = std::max (heard, peak());
+                if (!(heard > 0.01f && heard < 1.f)) ++failures;
+                player.show(); player.play();
+                for (int n = 0; n < 40; ++n) peak();
+                if (peak() != 0 || player.available()) ++failures;
+            }
+        AcademyPlayer comparison;
+        comparison.arm();
+        auto renderLayer = [&] (AcademyPlayer::Layer layer, bool dry)
+        {
+            comparison.resetAudio();
+            comparison.layer = layer;
+            comparison.dryOnly = dry;
+            comparison.play();
+            juce::AudioBuffer<float> take (2, 96000);
+            take.clear();
+            comparison.render (take, 48000.);
+            return take;
+        };
+        auto direct = renderLayer (AcademyPlayer::room, true);
+        auto early = renderLayer (AcademyPlayer::early, false);
+        auto late = renderLayer (AcademyPlayer::late, false);
+        auto full = renderLayer (AcademyPlayer::room, false);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            early.addFrom (ch, 0, direct, ch, 0, 96000, -1.f);
+            if (early.getMagnitude (ch, 0, 96000) < 0.001f || late.getMagnitude (ch, 48000, 24000) < 0.00001f) ++failures;
+            full.addFrom (ch, 0, early, ch, 0, 96000, -1.f);
+            full.addFrom (ch, 0, late, ch, 0, 96000, -1.f);
+            if (full.getMagnitude (ch, 0, 96000) > 0.000001f) ++failures;
+        }
+        auto processor = std::make_unique<MasterSpaceAudioProcessor>();
+        std::unique_ptr<juce::AudioProcessorEditor> editor (processor->createEditor());
+        auto& panel = dynamic_cast<studio::Editor&> (*editor).getPanel();
+        std::set<juce::String> covered;
+        AcademyPlayer lessons;
+        for (int i=0;i<int(std::size(academyCourse::drills));++i)
+        {
+            auto& d=academyCourse::drills[i];
+            auto* p=processor->apvts.getParameter (d.id);
+            if (!p || !covered.insert(d.id).second) { ++failures; continue; }
+            auto range=p->getNormalisableRange();
+            if (!juce::isPositiveAndBelow(d.chapter,int(std::size(academyCourse::chapters))) || d.a < range.start || d.b > range.end || d.a>=d.b) ++failures;
+            if (lessons.playTake(i,false)) ++failures;
+            lessons.arm();
+            for (bool b : {false,true})
+            {
+                if (!lessons.playTake(i,b)) ++failures;
+                juce::AudioBuffer<float> preview(2,8192);
+                preview.clear(); lessons.render(preview,48000);
+                const auto peak=preview.getMagnitude(0,preview.getNumSamples());
+                if (!(peak>0.00001f && peak<1.f)) ++failures;
+            }
+            lessons.show(); lessons.resetAudio();
+        }
+        for (auto& tip : academyHelp::tips) if (!covered.count(tip.id)) ++failures;
+        processor->academy.arm();
+        for (bool pro : { false, true })
+        {
+            panel.setPro (pro);
+            panel.setPage (15);
+            if (panel.getPage() != 15 || panel.isPro() != pro) ++failures;
+            panel.setPage (12);
+            if (panel.getPage() != 12) ++failures;
+        }
+        processor->academy.show();
+        panel.setPage (15);
+        if (panel.getPage() == 15) ++failures;
+        if (argc == 3)
+        {
+            AcademyPlayer player;
+            AcademyLesson lesson (player,&processor->apvts);
+            for (auto* child : lesson.getChildren())
+                if (auto* button = dynamic_cast<juce::TextButton*> (child))
+                    if (button->getButtonText() == juce::String::fromUTF8 ("Курс по ручкам") || button->getButtonText() == "Control workshop")
+                        button->onClick();
+            auto image = lesson.createComponentSnapshot (lesson.getLocalBounds());
+            juce::FileOutputStream out { juce::File (juce::String (argv[2])) };
+            if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream (image, out)) ++failures;
+        }
+        std::cout << "Academy transport: " << failures << " failed" << std::endl;
+        return failures != 0;
+    }
+   #endif
    #ifdef MAS_LEVEL_MATCH
     if (argc == 3 && juce::String (argv[1]) == "--recordings") return testRecordedMaterial (juce::File (argv[2]));
     if (argc == 3 && juce::String (argv[1]) == "--factory-insert") return surveyFactoryInsert (juce::String (argv[2]).getDoubleValue());

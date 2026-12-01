@@ -1,6 +1,10 @@
 #include "StudioEditor.h"
 #include "BinaryData.h"
 
+#ifdef MAS_ACADEMY
+#include "AcademyLesson.h"
+#include "AcademyHelp.h"
+#endif
 namespace studio
 {
 namespace
@@ -343,6 +347,10 @@ public:
         satMix.setBounds (930, 375, 128, 16);
         satMix.setTooltip ("SATURATION MIX: how much HARMONIC COLOR is mixed in (the real HARMONIC COLOR Mix). Shift = fine, double click = default");
         addAndMakeVisible (satMix);
+
+#ifdef MAS_ACADEMY
+        satMix.getProperties().set ("academyParam", ParamIDs::hcMix);
+#endif
         satAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, ParamIDs::hcMix, satMix);
         if (auto* p = proc.apvts.getParameter (ParamIDs::hcMix)) satMix.setDoubleClickReturnValue (true, (double) p->convertFrom0to1 (p->getDefaultValue()));
         satMix.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
@@ -501,6 +509,10 @@ private:
         it->id = id;
         it->knob = std::make_unique<Knob>();
         auto& k = *it->knob;
+
+#ifdef MAS_ACADEMY
+        k.getProperties().set ("academyParam", id);
+#endif
         k.getProperties().set ("studioKnob", kind);
         const bool big = juce::String (kind) == "big";
         const int S = big ? 252 : juce::String (kind) == "medium" ? 144 : 112;
@@ -915,7 +927,11 @@ namespace
         struct F { juce::Slider s; std::unique_ptr<EngravedLabel> label; std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att; };
         void addFader (F& f, const char* id, const char* name, int cx)
         {
-            f.s.setSliderStyle (juce::Slider::LinearVertical);
+
+#ifdef MAS_ACADEMY
+        f.s.getProperties().set ("academyParam", id);
+#endif
+        f.s.setSliderStyle (juce::Slider::LinearVertical);
             f.s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 20);
             f.s.getProperties().set ("fader", true);
             f.s.setBounds (cx - 35, 44, 70, 236);
@@ -1019,6 +1035,19 @@ Panel::Panel (MasterSpaceAudioProcessor& p, LookAndFeel& l) : proc (p), lnf (l)
     addChildComponent (*classic);
     classic->setHosted ([this] (int i) { if (i != 0 && i != 12) setPro (true); setPage (i); });
 
+   #ifdef MAS_ACADEMY
+    makeKey (*this, showKey); makeKey (*this, academyKey); makeKey (*this, openAcademy);
+    showKey.setBounds (38, 70, 63, 25); academyKey.setBounds (102, 70, 92, 25);
+    openAcademy.setBounds (195, 70, 111, 25);
+    showKey.onClick = [this] { proc.academy.show(); syncAcademy(); };
+    academyKey.onClick = [this] { proc.academy.arm(); syncAcademy(); };
+    lesson = std::make_unique<AcademyLesson> (proc.academy, &proc.apvts);
+    lesson->openPractice = [this](int target) { if (proc.academy.available()) setPage (target); };
+    addChildComponent (*lesson);
+    lesson->languageChanged = [this] { refreshKnobTips(); };
+    openAcademy.onClick = [this] { if (proc.academy.available()) setPage (academyPage); };
+    syncAcademy();
+   #endif
     makeKey (*this, themeKey, true, false);
     themeKey.setBounds (924, 32, 140, 36);
     themeKey.onClick = [this] { showThemeMenu(); };
@@ -1074,6 +1103,9 @@ Panel::Panel (MasterSpaceAudioProcessor& p, LookAndFeel& l) : proc (p), lnf (l)
 
     if (auto* d = classic->getPresetDialog()) addChildComponent (*d);
 
+   #ifdef MAS_ACADEMY
+    refreshKnobTips();
+   #endif
     sendLookAndFeelChange();     // children built before they had this parent: give them the studio look (text boxes etc.)
     setSize (kW, logicalHeight());
     page = -1;
@@ -1081,8 +1113,28 @@ Panel::Panel (MasterSpaceAudioProcessor& p, LookAndFeel& l) : proc (p), lnf (l)
     startTimerHz (30);
 }
 
+#ifdef MAS_ACADEMY
+void Panel::refreshKnobTips()
+{
+    academyHelp::apply (*this, proc.apvts, lesson->usesRussian());
+}
+void Panel::syncAcademy()
+{
+    const bool active = proc.academy.available();
+    showKey.setToggleState (!active, juce::dontSendNotification);
+    academyKey.setToggleState (active, juce::dontSendNotification);
+    openAcademy.setEnabled (active);
+    openAcademy.setToggleState (page == academyPage, juce::dontSendNotification);
+    if (!active && page == academyPage) setPage (0);
+}
+#endif
+
 Panel::~Panel()
 {
+   #ifdef MAS_ACADEMY
+    proc.academy.show();
+    lesson.reset();
+   #endif
     stopTimer();
     anim.reset();
     proc.spaceLevelsWanted.store (false);
@@ -1097,6 +1149,19 @@ int Panel::logicalHeight() const
 
 void Panel::setPage (int index)
 {
+   #ifdef MAS_ACADEMY
+    if (index == academyPage)
+    {
+        if (!proc.academy.available()) return;
+        page = academyPage;
+        for (auto* c : { static_cast<juce::Component*> (main.get()), static_cast<juce::Component*> (classic.get()), bar.get(), bodyClip.get() }) c->setVisible (false);
+        lesson->setVisible (true);
+        updateKeys(); syncAcademy(); resized();
+        if (onHeightChange) onHeightChange();
+        return;
+    }
+    if (page == academyPage) { proc.academy.stop(); lesson->setVisible (false); openAcademy.setToggleState (false, juce::dontSendNotification); }
+   #endif
     index = juce::jlimit (0, tabs.size() - 1, index);
     if (! pro && index != 0 && index != 12) setPro (true);
     if (index == page) { updateKeys(); return; }
@@ -1114,7 +1179,11 @@ void Panel::setPro (bool p)
 {
     if (p == pro) { updateKeys(); return; }
     pro = p;
-    if (! pro && page != 0 && page != 12) { page = -1; setPage (0); }
+    if (! pro && page != 0 && page != 12
+       #ifdef MAS_ACADEMY
+        && page != academyPage
+       #endif
+       ) { page = -1; setPage (0); }
     saveUiState();
     updateKeys();
     resized();
@@ -1216,6 +1285,9 @@ void Panel::loadIRFile (const juce::File& f)
 
 void Panel::timerCallback()
 {
+   #ifdef MAS_ACADEMY
+    syncAcademy();
+   #endif
     main->sync();
 #ifdef MAS_STUDIO_DYN
     // Valve light behind the side grilles.
@@ -1272,6 +1344,9 @@ void Panel::resized()
     }
    #endif
     const int cy = contentY();
+   #ifdef MAS_ACADEMY
+    if (lesson) lesson->setBounds (36, cy + 8, kW - 72, kPageH - 16);
+   #endif
    #ifdef MAS_STUDIO_18
     {
         // 15 tabs; COMP (index 14) is shown between COLOR and REVERB EQ

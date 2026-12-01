@@ -72,6 +72,9 @@ namespace
 
     void setDefaultOnDoubleClick (juce::Slider& s, juce::AudioProcessorValueTreeState& apvts, const char* id)
     {
+#ifdef MAS_ACADEMY
+        s.getProperties().set ("academyParam", id);
+#endif
         if (auto* prm = apvts.getParameter (id))
             s.setDoubleClickReturnValue (true, prm->convertFrom0to1 (prm->getDefaultValue()));
     }
