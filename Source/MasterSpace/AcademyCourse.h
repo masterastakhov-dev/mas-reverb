@@ -127,9 +127,15 @@ inline constexpr Drill drills[] {
 // Keep them available for comparison, but do not grade identification on this material.
 inline bool hasGradedContrast (juce::StringRef id)
 {
+   #if MAS_ACADEMY_PERSONAL_SNARE
+    static const auto subtle = juce::StringArray::fromLines (
+        juce::String::fromUTF8 (AcademyAudio::subtle_txt, AcademyAudio::subtle_txtSize));
+    return !subtle.contains (juce::String (id));
+   #else
     static constexpr const char* subtle[] { "schighcut", "rgmax", "rgsmooth", "rgdetail", "rgselect", "rgearly", "rglate", "rgattack", "rgrelease", "rglow", "rghigh", "hcmix", "hcmdrive", "hcmmix", "hcsmix", "cpmknee", "cpsknee", "irlength" };
     for (const char* item : subtle) if (juce::String (id) == item) return false;
     return true;
+   #endif
 }
 
 class AcademyWorkbook final : public juce::Component

@@ -2,6 +2,16 @@
 static int renderAcademyCourse (const juce::File& destination)
 {
     constexpr int rate = 32000, duration = 80000, block = 128;
+   #if MAS_ACADEMY_PERSONAL_SNARE
+    juce::WavAudioFormat wav;
+    auto input = destination.getSiblingFile ("snare-32000.wav").createInputStream();
+    if (!input) return 6;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (input.release(), true));
+    if (!reader || reader->sampleRate != rate || reader->lengthInSamples < 2 || reader->lengthInSamples > rate*2) return 6;
+    juce::AudioBuffer<float> hit (2, int (reader->lengthInSamples));
+    if (!reader->read (&hit, 0, hit.getNumSamples(), 0, true, true)) return 6;
+    const float snareGain = 0.45f / std::max (0.01f, hit.getMagnitude (0, hit.getNumSamples()));
+   #endif
     auto stream = destination.createOutputStream();
     if (!stream) return 1;
     stream->setPosition (0); stream->truncate();
@@ -52,7 +62,9 @@ static int renderAcademyCourse (const juce::File& destination)
             set (drill.id,take == 0 ? drill.a : drill.b);
             processor->setNonRealtime (true); processor->setRateAndBufferSizeDetails (rate,block);
             processor->prepareToPlay (rate,block);
+           #if !MAS_ACADEMY_PERSONAL_SNARE
             juce::Random random (39175);
+           #endif
             juce::MidiBuffer midi;
             juce::AudioBuffer<float> audio (2,block);
             for (int start = -2048; start < duration; start += block)
@@ -62,6 +74,13 @@ static int renderAcademyCourse (const juce::File& destination)
                 for (int i=0;i<n;++i)
                 {
                     const int sample=start+i;
+                   #if MAS_ACADEMY_PERSONAL_SNARE
+                    // Leave room for the transport fade-in before the first transient.
+                    const int frame = sample - rate / 50;
+                    if (frame < 0 || frame >= hit.getNumSamples()) continue;
+                    for (int ch = 0; ch < 2; ++ch)
+                        audio.setSample (ch, i, snareGain * hit.getSample (ch, frame));
+                   #else
                     if (sample<0 || sample>=rate) continue;
                     const double time=double(sample)/rate;
                     const double t=double(sample%(rate/3))/rate;
@@ -75,6 +94,7 @@ static int renderAcademyCourse (const juce::File& destination)
                         if (chapter==9) { audio.setSample(ch,i,float((random.nextFloat()-0.5f)*0.45f)); continue; }
                         audio.setSample(ch,i,float((0.2*tone*env+0.12*noise)*(sample<rate/3?0.35:1.)));
                     }
+                   #endif
                 }
                 processor->processBlock (audio,midi);
                 if (start>=0) for(int ch=0;ch<2;++ch) pair.copyFrom(ch,take*duration+start,audio,ch,0,n);

@@ -3,16 +3,33 @@
 #include "MSEngine.h"
 #include "AcademyAudio.h"
 
+#if MAS_ACADEMY_PERSONAL_SNARE
+// Decode once per lesson build on the message thread, or once during offline baking.
+inline juce::AudioBuffer<float> readAcademySnare()
+{
+    juce::WavAudioFormat format;
+    auto stream = std::make_unique<juce::MemoryInputStream> (AcademyAudio::snare_wav, AcademyAudio::snare_wavSize, false);
+    std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (stream.release(), true));
+    juce::AudioBuffer<float> hit;
+    if (reader && reader->sampleRate == 48000.0 && reader->lengthInSamples > 0 && reader->lengthInSamples <= 96000)
+    {
+        hit.setSize (2, int (reader->lengthInSamples));
+        if (!reader->read (&hit, 0, hit.getNumSamples(), 0, true, true)) hit.setSize (2, 0);
+    }
+    return hit;
+}
+#endif
+
 // Preview-only transport. The message thread builds and publishes immutable audio once.
 // SHOW and session recall revoke playback without touching any musical parameter.
 class AcademyPlayer
 {
 public:
-    enum Mode { showMode, armed, playing, coursePlaying };
+    enum Mode { showMode, armed, playing, coursePlaying, bookPlaying };
     void show() { mode.store (showMode); }
     void arm() { int expected = showMode; mode.compare_exchange_strong (expected, armed); }
     bool available() const { return mode.load() != showMode; }
-    void stop() { int expected = mode.load(); while ((expected == playing || expected == coursePlaying) && !mode.compare_exchange_weak (expected, armed)) {} }
+    void stop() { int expected = mode.load(); while ((expected == playing || expected == coursePlaying || expected == bookPlaying) && !mode.compare_exchange_weak (expected, armed)) {} }
     void play()
     {
         if (!available()) return;
@@ -37,6 +54,22 @@ public:
         mode.compare_exchange_strong (expected, coursePlaying);
         return mode.load() == coursePlaying;
     }
+    std::atomic<float> bookTime { 0 };
+    std::atomic<int> bookLesson { 0 };
+    std::atomic<float> bookValue { 0 };
+    void playBook()
+    {
+        if (!available()) return;
+        if (!published.load()) buildExample();
+        if (!bookEngine)
+        {
+            bookEngine = std::make_unique<mspace::Engine>();
+            bookEngine->setParams (bookParams());
+            bookEngine->prepare (sourceRate);
+        }
+        int expected = armed;
+        mode.compare_exchange_strong (expected, bookPlaying);
+    }
     void resetAudio() { stop(); gain = 0; position = 0; coursePosition = 0; bridge = 0; lastOutput = {}; }
     std::atomic<int> delayMs { 5 };
     std::atomic<bool> dryOnly { false };
@@ -45,6 +78,11 @@ public:
     void render (juce::AudioBuffer<float>& output, double rate)
     {
         const int state = mode.load();
+        if (state == bookPlaying || (bookGain > 0 && state != coursePlaying && state != playing))
+        {
+            if (rate > 0) renderBook (output, rate, state == bookPlaying);
+            return;
+        }
         const bool running = state == playing || state == coursePlaying;
         if (rate <= 0) return;
         if (state == coursePlaying && (mailbox.load() & dirty))
@@ -96,13 +134,58 @@ public:
             earlyGain += juce::jlimit (-fade, fade, targetEarly - earlyGain);
             lateGain += juce::jlimit (-fade, fade, targetLate - lateGain);
             for (int ch = 0; ch < juce::jmin (2, output.getNumChannels()); ++ch)
-                output.addSample (ch, i, gain * (at (0, position) + lateGain * at (ch + 1, position - delay)
+                output.addSample (ch, i, gain * (at (ch == 0 ? 0 : 5, position) + lateGain * at (ch + 1, position - delay)
                     + (earlyGain - lateGain) * at (ch + 3, position - delay)));
             position += step;
             if (position >= frames) position -= frames;
         }
     }
 private:
+    std::unique_ptr<mspace::Engine> bookEngine;
+    float bookGain = 0;
+    int bookClock = 0;
+    double bookPhase = 64;
+    std::array<std::array<float,65>,2> bookBuffer {};
+    mspace::Params bookParams() const
+    {
+        mspace::Params p;
+        const int lesson = bookLesson.load();
+        const float v = bookValue.load();
+        p.mix = lesson == 0 ? 0.f : 0.62f;
+        p.erLevelDb = lesson == 1 ? juce::jlimit (-60.f,12.f,v) : 0.f;
+        p.lateOn = lesson != 1;
+        p.depth = lesson == 2 ? juce::jlimit (0.f,1.f,v/100.f) : 0.35f;
+        p.preDelayMs = lesson == 3 ? juce::jlimit (0.f,500.f,v) : 5.f;
+        p.decay = lesson == 4 ? juce::jlimit (0.1f,30.f,v) : 1.2f;
+        p.outputDb = lesson == 0 ? juce::jlimit (-36.f,0.f,v) : 0.f;
+        return p;
+    }
+    void renderBook (juce::AudioBuffer<float>& out, double rate, bool active)
+    {
+        auto& b = bookBuffer;
+        for (int n=0; n<out.getNumSamples(); ++n)
+        {
+            bookGain = juce::jlimit (0.f,1.f,bookGain + float ((active ? 1 : -1)/(0.008*rate)));
+            if (bookGain == 0) { bookClock = 0; bookPhase = 64; break; }
+            if (bookPhase >= 64)
+            {
+                bookPhase -= 64;
+                for (int ch=0; ch<2; ++ch) b[ch][0] = b[ch][64];
+                for (int j=1; j<=64; ++j)
+                {
+                    for (int ch=0; ch<2; ++ch) b[ch][j] = material.getSample (ch == 0 ? 0 : 5, bookClock);
+                    bookClock = (bookClock+1) % frames;
+                }
+                bookTime.store (float(bookClock)/sourceRate,std::memory_order_relaxed);
+                bookEngine->setParams (bookParams());
+                bookEngine->process (b[0].data()+1,b[1].data()+1,64);
+            }
+            const int pos = int (bookPhase);
+            for (int ch=0; ch<juce::jmin (2,out.getNumChannels()); ++ch)
+                out.addSample (ch,n,bookGain*juce::jmap (float (bookPhase-pos),b[ch][pos],b[ch][pos+1]));
+            bookPhase += sourceRate/rate;
+        }
+    }
     static constexpr int takeFrames = 80000, dirty = 4;
     std::array<juce::AudioBuffer<float>,3> takes;
     std::atomic<int> mailbox { 1 };
@@ -126,8 +209,16 @@ private:
     }
     void buildExample()
     {
-        material.setSize (5, frames);
+        material.setSize (6, frames);
         material.clear();
+       #if MAS_ACADEMY_PERSONAL_SNARE
+        const auto hit = readAcademySnare();
+        const int length = hit.getNumSamples();
+        if (length == 0) return;
+        const float scale = 0.32f / std::max (0.01f, hit.getMagnitude (0, length));
+        for (int ch = 0; ch < 2; ++ch)
+            material.copyFrom (ch == 0 ? 0 : 5, sourceRate / 50, hit.getReadPointer (ch), length, scale);
+       #else
         uint32_t seed = 1926;
         for (int hit : { 0, 16000, 24000, 32000 })
             for (int n = 0; n < 12000; ++n)
@@ -139,11 +230,13 @@ private:
                     (0.14 * noise * std::exp (-t*28) + 0.11 * std::sin (t*1160) * std::exp (-t*34)));
                 material.addSample (0, hit+n, sample);
             }
+        material.copyFrom (5, 0, material, 0, 0, frames);
+       #endif
         // A matched render with the late network muted isolates the early reflections.
         // Full minus early supplies the complementary late layer at identical gain.
         for (int first : { 1, 3 })
         {
-            for (int ch : { first, first + 1 }) material.copyFrom (ch, 0, material, 0, 0, frames);
+            for (int ch : { first, first + 1 }) material.copyFrom (ch, 0, material, ch == first ? 0 : 5, 0, frames);
             auto engine = std::make_unique<mspace::Engine>();
             mspace::Params scene;
             scene.mix = 1; scene.decay = 0.85f; scene.lateOn = first == 1;

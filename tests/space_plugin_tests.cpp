@@ -756,6 +756,49 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juceInit;
    #ifdef MAS_ACADEMY
     if (argc == 3 && juce::String (argv[1]) == "--bake-course") return renderAcademyCourse (juce::File (argv[2]));
+    if (argc == 3 && juce::String (argv[1]) == "--visual-book")
+    {
+        const juce::File directory (argv[2]);
+        if (directory.createDirectory().failed()) return 1;
+        auto processor = std::make_unique<MasterSpaceAudioProcessor>();
+        std::unique_ptr<juce::AudioProcessorEditor> editor (processor->createEditor());
+        const auto initial = processor->apvts.copyState().createXml()->toString();
+        studio::LookAndFeel look;
+        juce::TemporaryFile isolatedSettings(".settings");
+        AcademyLesson book (processor->academy,&processor->apvts,isolatedSettings.getFile());
+        book.setLookAndFeel (&look);
+        int failures = 0;
+        for (int page = 0; page <= 7; ++page)
+        {
+            if (page == 6) book.go (4);
+            book.go (page);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+            auto shot = book.createComponentSnapshot (book.getLocalBounds(),true,2);
+            const auto file = directory.getChildFile ("Academy-" + juce::String(page) + ".png");
+            juce::FileOutputStream stream(file);
+            stream.setPosition(0);stream.truncate();
+            if (!stream.openedOk() || !juce::PNGImageFormat().writeImageToStream(shot,stream)) ++failures;
+        }
+        for (double rate : {44100.,48000.,96000.})
+        {
+            auto voice=std::make_unique<AcademyPlayer>();
+            juce::AudioBuffer<float> b (2,32);
+            auto peak=[&] { b.clear(); voice->render(b,rate); return b.getMagnitude(0,32); };
+            voice->playBook();
+            if (peak()!=0) ++failures;
+            voice->arm(); if (peak()!=0) ++failures;
+            voice->bookLesson=3; voice->bookValue=5; voice->playBook();
+            float loudest=0;
+            for(int j=0;j<3200;++j){if(j==400)voice->bookValue=120; float a=peak(); if(!std::isfinite(a)) ++failures; loudest=std::max(loudest,a);}
+            if(loudest<0.015f || loudest>=1) ++failures;
+            voice->show();for(int j=0;j<50;++j)peak();
+            if(peak()!=0)++failures;
+        }
+        book.setLookAndFeel(nullptr);
+        if(initial!=processor->apvts.copyState().createXml()->toString())++failures;
+        std::cout << "Visual book: " << failures << " failed" << std::endl;
+        return failures!=0;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--academy")
     {
         int failures = 0;

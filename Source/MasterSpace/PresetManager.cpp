@@ -72,7 +72,7 @@ juce::File PresetManager::getRootFolder() const
     if (env.isNotEmpty())
         return juce::File (env);
    #if defined (MAS_ACADEMY)
-    const char* product = "MASTER SPACE 2.0 ACADEMY";
+    const char* product = "MASTER SPACE VISUAL ACADEMY";
    #elif defined (MAS_LEVEL_MATCH)
     const char* product = "MASTER SPACE 1.8.1 STUDIO";
    #elif defined (MAS_STUDIO_18)
