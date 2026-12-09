@@ -316,6 +316,9 @@ public:
     bool loadImpulseResponse (const juce::File& file);
     juce::String getIRDisplayName() const { return irDisplayName; }
     bool isIRActiveOnAudio() const { return irActiveOnAudio.load(); }      // the IR has reached the audio thread
+   #ifdef MAS_ACADEMY
+    void prepareLessonImpulse();
+   #endif
     bool hasImpulseResponse() const { return irOriginal.getNumSamples() > 0; }
     juce::File getLastIRFolder() const { return lastIRFolder; }
     static bool isSupportedIRFile (const juce::String& path);

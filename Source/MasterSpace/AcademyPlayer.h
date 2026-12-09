@@ -2,6 +2,7 @@
 
 #include "MSEngine.h"
 #include "AcademyAudio.h"
+#include "AcademyScene.h"
 
 #if MAS_ACADEMY_PERSONAL_SNARE
 // Decode once per lesson build on the message thread, or once during offline baking.
@@ -57,6 +58,15 @@ public:
     std::atomic<float> bookTime { 0 };
     std::atomic<int> bookLesson { 0 };
     std::atomic<float> bookValue { 0 };
+    void configureControl (int chapter, const char* id, float value);
+    std::unique_ptr<juce::Component> makePracticePanel(int page,juce::LookAndFeel& look);
+    void chooseActivity(int activity, bool second);
+    float lessonMeter(int side) const;
+    float lessonMetric(int chapter,int channel) const;
+    std::array<std::atomic<float>,2> stereoEnergy{};
+    void adjustControl (const char* id, float value);
+    static constexpr int meterBins = 96;
+    std::array<std::atomic<float>,meterBins> envelope {};
     void playBook()
     {
         if (!available()) return;
@@ -141,6 +151,8 @@ public:
         }
     }
 private:
+    std::unique_ptr<juce::AudioProcessor> controlProcessor;
+    juce::MidiBuffer controlMidi;
     std::unique_ptr<mspace::Engine> bookEngine;
     float bookGain = 0;
     int bookClock = 0;
@@ -171,14 +183,37 @@ private:
             {
                 bookPhase -= 64;
                 for (int ch=0; ch<2; ++ch) b[ch][0] = b[ch][64];
+                std::array<std::array<float,64>,2> sidechain;
                 for (int j=1; j<=64; ++j)
                 {
                     for (int ch=0; ch<2; ++ch) b[ch][j] = material.getSample (ch == 0 ? 0 : 5, bookClock);
+                    for(int ch=0;ch<2;++ch)sidechain[ch][j-1]=material.getSample(ch==0?0:5,(bookClock+frames-19200)%frames);
                     bookClock = (bookClock+1) % frames;
                 }
                 bookTime.store (float(bookClock)/sourceRate,std::memory_order_relaxed);
-                bookEngine->setParams (bookParams());
-                bookEngine->process (b[0].data()+1,b[1].data()+1,64);
+                if (bookLesson.load() == 5 && controlProcessor)
+                {
+                    float* channels[] { b[0].data()+1, b[1].data()+1, sidechain[0].data(), sidechain[1].data() };
+                    juce::AudioBuffer<float> audio (channels,4,64);
+                    controlProcessor->processBlock (audio,controlMidi);
+                    float midEnergy=0,sideEnergy=0;
+                    for(int j=1;j<=64;++j){
+                        const float mid=.5f*(b[0][j]+b[1][j]),side=.5f*(b[0][j]-b[1][j]);
+                        midEnergy+=mid*mid;sideEnergy+=side*side;
+                    }
+                    stereoEnergy[0].store(midEnergy/64,std::memory_order_relaxed);
+                    stereoEnergy[1].store(sideEnergy/64,std::memory_order_relaxed);
+                    const int bin = ((bookClock+frames-64)%frames)*meterBins/frames;
+                    const float peak = std::max(audio.getMagnitude(0,0,64),audio.getMagnitude(1,0,64));
+                    const int nextBin = bookClock*meterBins/frames;
+                    envelope[size_t(bin)].store (std::max(peak,envelope[size_t(bin)].load(std::memory_order_relaxed)),std::memory_order_relaxed);
+                    if (bin!=nextBin) envelope[size_t(nextBin)].store(0,std::memory_order_relaxed);
+                }
+                else
+                {
+                    bookEngine->setParams (bookParams());
+                    bookEngine->process (b[0].data()+1,b[1].data()+1,64);
+                }
             }
             const int pos = int (bookPhase);
             for (int ch=0; ch<juce::jmin (2,out.getNumChannels()); ++ch)

@@ -2576,3 +2576,116 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new MasterSpaceAudioProcessor();
 }
+
+#ifdef MAS_ACADEMY
+void MasterSpaceAudioProcessor::prepareLessonImpulse()
+{
+    if (hasImpulseResponse()) return;
+    constexpr int length = 48000;
+    irOriginal.setSize(2,length);
+    irOriginalRate=length;
+    juce::Random noise(7711);
+    for (int ch=0;ch<2;++ch)
+        for (int n=0;n<length;++n)
+            irOriginal.setSample(ch,n,(noise.nextFloat()-.5f)*.024f*std::exp(-3.f*float(n)/length));
+    sendShapedIRToAudioThread();
+}
+
+void AcademyPlayer::adjustControl (const char* id, float value)
+{
+    if (!controlProcessor) return;
+    auto& model = static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    if (auto* parameter = model.apvts.getParameter(id))
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+}
+
+std::unique_ptr<juce::Component> AcademyPlayer::makePracticePanel(int page,juce::LookAndFeel& look)
+{
+    auto* studioLook=dynamic_cast<MASLookAndFeel*>(&look);
+    if(!controlProcessor || !studioLook)return {};
+    auto& model=static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    auto panel=std::make_unique<MASPanel>(model,*studioLook);
+    panel->setHosted({});
+    panel->showHostedPage(page);
+    return panel;
+}
+
+float AcademyPlayer::lessonMeter(int side) const
+{
+    if(!controlProcessor) return -120;
+    auto& model=static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    return std::max(model.ioMeters.rmsDb[side][0].load(),model.ioMeters.rmsDb[side][1].load());
+}
+float AcademyPlayer::lessonMetric(int chapter,int channel) const
+{
+    if(!controlProcessor)return -120;
+    auto& model=static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    auto& meters=model.riMeters;
+    switch(chapter){
+        case 2: case 3: return model.spaceLevel[(chapter==2?1:3)+channel].load();
+        case 8: return channel==0?meters.duckEarlyDb.load():meters.duckLateDb.load();
+        case 9: return channel==0?meters.rgMaxCutDb.load():meters.rgMakeupDb.load();
+        case 10: return channel==0?meters.hcResidueDb.load():meters.hcCompDb.load();
+        default: return juce::Decibels::gainToDecibels(std::sqrt(stereoEnergy[size_t(channel)].load()),-120.f);
+    }
+}
+void AcademyPlayer::chooseActivity(int activity,bool second)
+{
+    if(!controlProcessor)return;
+    auto& model=static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    if(activity==2){
+        auto& bank=model.getPresetManager();
+        const auto& presets=bank.getPresets();
+        int n=0;
+        for(size_t i=0;i<presets.size();++i)
+            if(presets[i].source==mspreset::Source::factory && n++==(second?1:0)){bank.load(int(i));break;}
+    }else if(activity==3)model.selectSlot(second?1:0);
+    else if(activity==4)model.setDeltaListen(second);
+    else if(activity==5){
+        adjustControl("eqw1u",0);
+        for(const char* id:{"eqe1u","eql1u"})adjustControl(id,0);
+        adjustControl(second?"eql1u":"eqe1u",1);
+        adjustControl(second?"eql1f":"eqe1f",700);
+        adjustControl(second?"eql1g":"eqe1g",-9);
+    }
+}
+void AcademyPlayer::configureControl (int chapter, const char* id, float value)
+{
+    if (!controlProcessor)
+    {
+        auto processor = std::make_unique<MasterSpaceAudioProcessor>();
+        if(auto* key=processor->getBus(true,1))key->enable(true);
+        processor->setRateAndBufferSizeDetails(sourceRate,64);
+        processor->prepareToPlay(sourceRate,64);
+        controlProcessor = std::move(processor);
+    }
+    auto& model = static_cast<MasterSpaceAudioProcessor&>(*controlProcessor);
+    for (auto* p : model.getParameters())
+        if (p->getValue()!=p->getDefaultValue()) p->setValueNotifyingHost(p->getDefaultValue());
+    model.ioMeters.wanted.store(true);
+    model.setVisualisation(chapter>=8 && chapter<=10);
+    model.spaceLevelsWanted.store(chapter==2 || chapter==3);
+    model.setDeltaListen(false);
+    setAcademyScene(chapter,id,[this](const char* name,float setting){adjustControl(name,setting);});
+    if (juce::String(id) == "irlength" || juce::String(id) == "mode")
+    {
+        model.prepareLessonImpulse();
+        adjustControl("mode",1);
+    }
+    if (juce::String(id).startsWith("lock") || juce::String(id)=="charlock") adjustControl("depth",75);
+    if (juce::String(id)=="cphpf" || juce::String(id)=="cphpfon") adjustControl("cphpfon",1);
+    const auto key=juce::String(id);
+    if (chapter==12 && key.length()==5 && key.startsWith("eq")){
+        const auto band=key.substring(0,4);
+        if(band!="eqw1")adjustControl("eqw1u",0);
+        auto setBand=[&](const char* field,float v){adjustControl((band+field).toRawUTF8(),v);};
+        setBand("u",1);setBand("f",700);setBand("g",-7);
+        setBand("t",key.endsWith("s")?3:0);setBand("h",-42);
+        setBand("d",key.endsWith("h")||key.endsWith("m"));
+    }
+    if (juce::String(id)=="eqw1d") adjustControl("eqw1m",12);
+    adjustControl(id,value);
+    for (auto& bin : envelope) bin.store(0,std::memory_order_relaxed);
+    bookLesson.store(5);
+}
+#endif

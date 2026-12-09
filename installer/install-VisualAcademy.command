@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-name='MASTER SPACE VISUAL ACADEMY.component'
-bundle='com.masterastakhovsound.masterspacevisualbook'
+name='MASTER SPACE ACADEMY COURSE.component'
+bundle='com.masterastakhovsound.masterspaceacademycourse'
 dir="${MAS_AU_INSTALL_DIR:-$HOME/Library/Audio/Plug-Ins/Components}"
 verify() {
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" == "$bundle" ]]
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:subtype' "$1/Contents/Info.plist")" == MVb2 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:subtype' "$1/Contents/Info.plist")" == MCb2 ]]
     /usr/bin/codesign --verify --strict "$1"
-    /usr/bin/lipo "$1/Contents/MacOS/MASTER SPACE VISUAL ACADEMY" -verify_arch arm64 x86_64
+    /usr/bin/lipo "$1/Contents/MacOS/MASTER SPACE ACADEMY COURSE" -verify_arch arm64 x86_64
 }
 verify "$name"
 mkdir -p "$dir"
