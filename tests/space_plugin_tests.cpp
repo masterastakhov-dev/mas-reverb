@@ -779,6 +779,79 @@ int main (int argc, char** argv)
             stream.setPosition(0);stream.truncate();
             if (!stream.openedOk() || !juce::PNGImageFormat().writeImageToStream(shot,stream)) ++failures;
         }
+        for(int index=0;index<academyCourse::pageCount;++index)
+        {
+            const auto& d=academyCourse::pageAt(index);
+            auto* parameter=processor->apvts.getParameter(d.id);
+            if(!parameter){++failures;continue;}
+            auto range=parameter->getNormalisableRange();
+            if(d.a<range.start || d.b>range.end) ++failures;
+            book.openControl(index);
+            if(index==0 || index==71 || index==academyCourse::pageCount-1){
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+                auto shot=book.createComponentSnapshot(book.getLocalBounds(),true,2);
+                juce::FileOutputStream stream(directory.getChildFile("Control-"+juce::String(index+1)+".png"));
+                stream.setPosition(0);stream.truncate();
+                if(!juce::PNGImageFormat().writeImageToStream(shot,stream))++failures;
+            }
+        }
+        {
+            juce::String rows=juce::String::fromUTF8("ID\tПараметр\tСтраница\tГлава\tТип покрытия\n");
+            for(auto* param:processor->getParameters()){
+                auto* identified=dynamic_cast<juce::AudioProcessorParameterWithID*>(param);
+                if(!identified){++failures;continue;}
+                auto key=identified->paramID, lessonId=key;
+                bool shared=key.length()==5 && key.startsWith("eq") && key[3]>='1' && key[3]<='8';
+                if(shared)lessonId="eqw1"+key.substring(4);
+                rows<<key<<"\t"<<param->getName(100)<<"\t";
+                if(key=="routing"){rows<<juce::String::fromUTF8("—\t—\tСкрытая маршрутизация совместимости\n");continue;}
+                bool covered=false;
+                int n=0;
+                for(int id:academyCourse::readingOrder()){
+                    ++n;
+                    auto& d=academyCourse::pageAt(id);
+                    if(lessonId!=d.id)continue;
+                    rows<<n<<"\t"<<academyCourse::chapters[d.chapter].name<<"\t"
+                        <<juce::String::fromUTF8(shared?"Выбор банка и полосы":"Регулятор или режим")<<"\n";
+                    covered=true;break;
+                }
+                if(!covered)++failures;
+            }
+            if(!directory.getChildFile("Coverage.tsv").replaceWithText(rows,false,false,"\n"))++failures;
+        }
+        auto& transport=processor->academy;
+        transport.arm();
+        for(const char* id:{"output","roomw","rgmax","cpmthr","eqw1g","irlength"}){
+            int index=0;
+            while(juce::String(academyCourse::drills[index].id)!=id)++index;
+            const auto& d=academyCourse::drills[index];
+            transport.configureControl(d.chapter,id,d.a);
+            transport.playBook();
+            float peak=0;
+            for(int block=0;block<600;++block){
+                juce::AudioBuffer<float> audio(2,64);audio.clear();
+                if(block==350)transport.adjustControl(id,d.b);
+                transport.render(audio,96000);
+                peak=std::max(peak,audio.getMagnitude(0,64));
+            }
+            if(!(peak>0.000001f && peak<2))++failures;
+            transport.show();
+            for(int n=0;n<20;++n){juce::AudioBuffer<float> b(2,64);b.clear();transport.render(b,96000);}
+            transport.arm();
+        }
+        book.openControl(71);
+        for(auto* c:book.getChildren()){
+            auto* button=dynamic_cast<juce::TextButton*>(c);
+            if(button && (button->getButtonText()=="Practice panel" || button->getButtonText()==juce::String::fromUTF8("Практикум"))){
+                button->onClick();
+                bool found=false;
+                for(auto* child:book.getChildren())found|=dynamic_cast<MASPanel*>(child)!=nullptr;
+                if(!found)++failures;
+                button->onClick();
+                break;
+            }
+        }
+        transport.show();
         for (double rate : {44100.,48000.,96000.})
         {
             auto voice=std::make_unique<AcademyPlayer>();

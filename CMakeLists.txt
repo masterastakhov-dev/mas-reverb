@@ -165,7 +165,7 @@ set(academy_formats AU)
 if(MAS_ACADEMY_AAX)
     list(APPEND academy_formats AAX)
 endif()
-mas_add_plugin(MasterSpace20Academy "MASTER SPACE VISUAL ACADEMY" MVb2 com.masterastakhovsound.masterspacevisualbook 2.0.0
+mas_add_plugin(MasterSpace20Academy "MASTER SPACE ACADEMY COURSE" MCb2 com.masterastakhovsound.masterspaceacademycourse 2.0.0
                Source/MasterSpace "MASTER SPACE 2.0 ACADEMY: spatial reverb with M/S output compressor and M/S harmonic color" "${academy_formats}")
 target_sources(MasterSpace20Academy PRIVATE Source/MasterSpace/PresetManager.cpp Source/MasterSpace/PresetPanel.cpp
                Source/MasterSpace/StudioLook.cpp Source/MasterSpace/StudioEditor.cpp)

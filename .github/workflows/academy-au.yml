@@ -1,12 +1,12 @@
-name: Visual Academy prototype AU
+name: Academy Control Course AU
 on:
   push:
-    branches: [chatgpt/interactive-visual-academy]
+    branches: [chatgpt/academy-control-course]
   workflow_dispatch:
 permissions:
   contents: read
 env:
-  NAME: MASTER SPACE VISUAL ACADEMY
+  NAME: MASTER SPACE ACADEMY COURSE
 jobs:
   build:
     runs-on: macos-15-intel
@@ -85,11 +85,11 @@ jobs:
           sleep 3
           for attempt in {1..15}; do
             auval -a > logs/installed-au.txt
-            if grep -Eq 'aufx[[:space:]]+MVb2[[:space:]]+Mast' logs/installed-au.txt; then break; fi
+            if grep -Eq 'aufx[[:space:]]+MCb2[[:space:]]+Mast' logs/installed-au.txt; then break; fi
             sleep 2
           done
           cat logs/installed-au.txt
-          auval -strict -v aufx MVb2 Mast | tee logs/auval.log
+          auval -strict -v aufx MCb2 Mast | tee logs/auval.log
           grep -q 'AU VALIDATION SUCCEEDED' logs/auval.log
           curl -fsSL https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip -o pluginval.zip
           unzip -q pluginval.zip
@@ -124,8 +124,8 @@ jobs:
           cp installer/README-VisualAcademy.txt "dist/$NAME/README.txt"
           cp logs/{visual-book.log,academy.log,auval.log,pluginval.log,insert-match.log,regression.log,recordings.log,baseline.txt,match-off.txt,factory-*.log} "dist/$NAME/"
           cd dist
-          ditto -c -k --keepParent "$NAME" MASTER-SPACE-VISUAL-ACADEMY-AU.zip
+          ditto -c -k --keepParent "$NAME" MASTER-SPACE-ACADEMY-COURSE-AU.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: MASTER-SPACE-VISUAL-ACADEMY-Universal-AU
-          path: dist/MASTER-SPACE-VISUAL-ACADEMY-AU.zip
+          name: MASTER-SPACE-ACADEMY-COURSE-Universal-AU
+          path: dist/MASTER-SPACE-ACADEMY-COURSE-AU.zip
